@@ -1,4 +1,4 @@
-"""Split-conformal prediction intervals for regression.
+r"""Split-conformal prediction intervals for regression.
 
 Mathematical Foundations of Split-Conformal Inference:
 -------------------------------------------------------
@@ -119,6 +119,15 @@ class PredictionInterval:
         return (y >= self.lower_bound) & (y <= self.upper_bound)
 
 
+def _conformal_quantile(scores: np.ndarray, alpha: float) -> float:
+    """Compute exact finite-sample split-conformal quantile ceil((n+1)*(1-alpha))."""
+    n_cal = scores.size
+    rank = int(np.ceil((n_cal + 1) * (1.0 - alpha)))
+    if rank > n_cal:
+        return float("inf")
+    return float(np.sort(scores)[rank - 1])
+
+
 class ConformalRegressor:
     """Split-conformal regression using a separately held-out calibration subset.
 
@@ -177,16 +186,7 @@ class ConformalRegressor:
         if not np.isfinite(scores).all():
             raise ValueError("Calibration residual scores must be finite.")
         self.cal_scores_ = scores
-
-        # Exact finite-sample rank: k = ceil((n + 1) * (1 - alpha)).
-        # The '+1' factor incorporates the unobserved test observation into the exchangeable set.
-        # If k > n, the valid split-conformal threshold is positive infinity.
-        n_cal = scores.size
-        rank = int(np.ceil((n_cal + 1) * (1.0 - self.alpha)))
-        if rank > n_cal:
-            self.q_hat_ = float("inf")
-        else:
-            self.q_hat_ = float(np.sort(scores)[rank - 1])
+        self.q_hat_ = _conformal_quantile(scores, self.alpha)
         return self
 
     def predict_interval(self, X: np.ndarray) -> PredictionInterval:
@@ -204,6 +204,102 @@ class ConformalRegressor:
             upper_bound=predictions + self.q_hat_,
             confidence_level=1.0 - self.alpha,
             margin=self.q_hat_,
+        )
+
+
+class ConformalizedQuantileRegressor:
+    """Conformalized Quantile Regression (CQR) for input-adaptive intervals.
+
+    Uses a pair of lower and upper quantile regressors fitted on the training
+    subset and calibrates signed conformity scores
+    E_i = max(q_low(X_i) - y_i, y_i - q_high(X_i)) on a disjoint calibration
+    subset (Romano et al., 2019). Produces heteroscedastic, input-dependent
+    interval widths while preserving finite-sample marginal coverage >= 1 - alpha.
+    """
+
+    def __init__(
+        self,
+        lower_estimator: Any,
+        upper_estimator: Any,
+        point_estimator: Any | None = None,
+        alpha: float = 0.10,
+    ):
+        self.lower_estimator = lower_estimator
+        self.upper_estimator = upper_estimator
+        self.point_estimator = point_estimator
+        self.alpha = float(alpha)
+        if not np.isfinite(self.alpha) or not 0.0 < self.alpha < 1.0:
+            raise ValueError("alpha must be strictly between 0 and 1.")
+        self.q_hat_: float | None = None
+        self.cal_scores_: np.ndarray | None = None
+
+    def fit_and_calibrate(
+        self,
+        X_train: np.ndarray,
+        y_train: np.ndarray,
+        X_cal: np.ndarray,
+        y_cal: np.ndarray,
+    ) -> ConformalizedQuantileRegressor:
+        """Fit quantile (and optional point) estimators, then calibrate on X_cal."""
+        X_train_array = _validate_features(X_train, "X_train")
+        X_cal_array = _validate_features(X_cal, "X_cal")
+        y_train_array = _as_vector(y_train, "y_train")
+        y_cal_array = _as_vector(y_cal, "y_cal")
+        if X_train_array.shape[0] != y_train_array.shape[0]:
+            raise ValueError("X_train and y_train must contain the same number of rows.")
+        if X_cal_array.shape[0] != y_cal_array.shape[0]:
+            raise ValueError("X_cal and y_cal must contain the same number of rows.")
+        if X_train_array.shape[1] != X_cal_array.shape[1]:
+            raise ValueError("X_train and X_cal must have the same number of features.")
+
+        self.lower_estimator.fit(X_train, y_train_array)
+        self.upper_estimator.fit(X_train, y_train_array)
+        if self.point_estimator is not None:
+            self.point_estimator.fit(X_train, y_train_array)
+        return self.calibrate(X_cal, y_cal_array)
+
+    def calibrate(self, X_cal: np.ndarray, y_cal: np.ndarray) -> ConformalizedQuantileRegressor:
+        """Calibrate signed CQR nonconformity scores on an independent subset."""
+        X_cal_array = _validate_features(X_cal, "X_cal")
+        y_cal_array = _as_vector(y_cal, "y_cal")
+        if X_cal_array.shape[0] != y_cal_array.shape[0]:
+            raise ValueError("X_cal and y_cal must contain the same number of rows.")
+
+        q_low = _as_vector(self.lower_estimator.predict(X_cal), "lower quantile predictions")
+        q_high = _as_vector(self.upper_estimator.predict(X_cal), "upper quantile predictions")
+        if q_low.shape != y_cal_array.shape or q_high.shape != y_cal_array.shape:
+            raise ValueError("Calibration targets and quantile predictions must have identical shapes.")
+
+        scores = np.maximum(q_low - y_cal_array, y_cal_array - q_high)
+        if not np.isfinite(scores).all():
+            raise ValueError("Calibration residual scores must be finite.")
+        self.cal_scores_ = scores
+        self.q_hat_ = _conformal_quantile(scores, self.alpha)
+        return self
+
+    def predict_interval(self, X: np.ndarray) -> PredictionInterval:
+        """Generate point predictions and input-adaptive CQR prediction intervals."""
+        if self.q_hat_ is None:
+            raise ValueError("ConformalizedQuantileRegressor is not calibrated. Call calibrate() first.")
+        X_array = _validate_features(X, "X")
+        q_low = _as_vector(self.lower_estimator.predict(X), "lower quantile predictions")
+        q_high = _as_vector(self.upper_estimator.predict(X), "upper quantile predictions")
+        if q_low.shape[0] != X_array.shape[0] or q_high.shape[0] != X_array.shape[0]:
+            raise ValueError("X and quantile predictions must contain the same number of rows.")
+
+        lower = np.minimum(q_low, q_high) - self.q_hat_
+        upper = np.maximum(q_low, q_high) + self.q_hat_
+        if self.point_estimator is not None:
+            point = _as_vector(self.point_estimator.predict(X), "point predictions")
+        else:
+            point = 0.5 * (q_low + q_high)
+
+        return PredictionInterval(
+            point_prediction=point,
+            lower_bound=lower,
+            upper_bound=upper,
+            confidence_level=1.0 - self.alpha,
+            margin=max(0.0, float(self.q_hat_)) if np.isfinite(self.q_hat_) else float("inf"),
         )
 
 

@@ -11,13 +11,16 @@ This application is not a diagnostic or clinical decision-support system.
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import streamlit as st
 
+from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.model_selection import train_test_split
 
 from diabetes_ml.data import create_experiment_splits
 from diabetes_ml.evaluation import (
     ConformalRegressor,
+    ConformalizedQuantileRegressor,
     compute_patient_explanation,
     evaluate_subgroup_disparity,
 )
@@ -43,12 +46,27 @@ def load_trained_models():
     for name, model in models.items():
         cr = ConformalRegressor(model, alpha=0.10)
         cr.fit_and_calibrate(
-            X_fit.values,
+            X_fit,
             y_fit.values,
-            X_cal.values,
+            X_cal,
             y_cal.values,
         )
         conformal_models[name] = cr
+
+    cqr_point = get_classical_models(random_state=42)["Ridge"]
+    cqr = ConformalizedQuantileRegressor(
+        lower_estimator=GradientBoostingRegressor(
+            loss="quantile", alpha=0.05, n_estimators=100, max_depth=3, random_state=42
+        ),
+        upper_estimator=GradientBoostingRegressor(
+            loss="quantile", alpha=0.95, n_estimators=100, max_depth=3, random_state=42
+        ),
+        point_estimator=cqr_point,
+        alpha=0.10,
+    )
+    cqr.fit_and_calibrate(X_fit, y_fit.values, X_cal, y_cal.values)
+    models["Adaptive CQR (Quantile GBR)"] = cqr_point
+    conformal_models["Adaptive CQR (Quantile GBR)"] = cqr
 
     return splits, models, conformal_models, X_fit, y_fit
 
@@ -78,7 +96,7 @@ def main():
     st.sidebar.header("⚙️ Configuration")
     selected_model_name = st.sidebar.selectbox(
         "Select Model",
-        ["Ridge", "Linear Regression", "Lasso", "Random Forest"],
+        ["Ridge", "Linear Regression", "Lasso", "Random Forest", "Adaptive CQR (Quantile GBR)"],
         index=2,
         help="Select a regression estimator for this educational benchmark demonstration.",
     )
@@ -143,11 +161,12 @@ def main():
         st.subheader(f"Predictive Assessment: {selected_model_name}")
 
         cr = conformal_models[selected_model_name]
-        intervals = cr.predict_interval(feature_vector.reshape(1, -1))
+        feature_df = pd.DataFrame([feature_vector], columns=feature_names)
+        intervals = cr.predict_interval(feature_df)
         pred_val = intervals.point_prediction[0]
         lower_bound = intervals.lower_bound[0]
         upper_bound = intervals.upper_bound[0]
-        margin = intervals.margin
+        half_width = 0.5 * (upper_bound - lower_bound)
 
         c1, c2, c3 = st.columns(3)
         c1.metric("Predicted Benchmark Target", f"{pred_val:.1f}")
@@ -156,7 +175,7 @@ def main():
 
         st.info(
             f"**90% split-conformal prediction interval:** **{lower_bound:.1f}** to "
-            f"**{upper_bound:.1f}** (margin: ±{margin:.1f}). Under exchangeability, "
+            f"**{upper_bound:.1f}** (half-width: ±{half_width:.1f}). Under exchangeability, "
             "the procedure targets at least 90% marginal coverage across future observations. "
             "This is not a 90% probability statement about an individual observation."
         )
@@ -214,7 +233,7 @@ def main():
             """
         )
 
-        test_preds = models[selected_model_name].predict(splits.X_test.values)
+        test_preds = models[selected_model_name].predict(splits.X_test)
         sex_fairness = evaluate_subgroup_disparity(
             splits.y_test,
             test_preds,

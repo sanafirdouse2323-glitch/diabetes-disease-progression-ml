@@ -3,11 +3,13 @@
 import numpy as np
 import pytest
 from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import Ridge
 
 from diabetes_ml.data import create_experiment_splits
 from diabetes_ml.evaluation.uncertainty import (
     ConformalRegressor,
+    ConformalizedQuantileRegressor,
     PredictionInterval,
     evaluate_conformal_coverage,
 )
@@ -113,3 +115,41 @@ def test_interval_evaluation_rejects_misaligned_targets():
     )
     with pytest.raises(ValueError):
         evaluate_conformal_coverage(intervals, np.array([1.0]))
+
+
+def test_cqr_produces_adaptive_intervals_and_valid_coverage():
+    splits = create_experiment_splits(random_state=42)
+    X_fit = splits.X_train.iloc[:250]
+    y_fit = splits.y_train.iloc[:250]
+    X_cal = splits.X_train.iloc[250:]
+    y_cal = splits.y_train.iloc[250:]
+
+    cqr = ConformalizedQuantileRegressor(
+        lower_estimator=GradientBoostingRegressor(
+            loss="quantile", alpha=0.05, n_estimators=50, max_depth=3, random_state=42
+        ),
+        upper_estimator=GradientBoostingRegressor(
+            loss="quantile", alpha=0.95, n_estimators=50, max_depth=3, random_state=42
+        ),
+        point_estimator=Ridge(),
+        alpha=0.10,
+    )
+    cqr.fit_and_calibrate(X_fit, y_fit, X_cal, y_cal)
+
+    intervals = cqr.predict_interval(splits.X_test)
+    widths = intervals.interval_width
+    assert np.all(np.isfinite(widths))
+    assert np.all(widths > 0.0)
+    # Unlike constant-width split conformal, CQR widths vary across inputs.
+    assert np.std(widths) > 0.0
+    metrics = evaluate_conformal_coverage(intervals, splits.y_test.values)
+    assert metrics["nominal_coverage"] == pytest.approx(0.90)
+    assert 0.0 <= metrics["empirical_coverage"] <= 1.0
+
+
+def test_cqr_rejects_invalid_alpha_and_uncalibrated_predict():
+    with pytest.raises(ValueError):
+        ConformalizedQuantileRegressor(DummyRegressor(), DummyRegressor(), alpha=1.5)
+    cqr = ConformalizedQuantileRegressor(DummyRegressor(), DummyRegressor(), alpha=0.10)
+    with pytest.raises(ValueError):
+        cqr.predict_interval(np.ones((2, 3)))

@@ -63,7 +63,13 @@ def _single_prediction(model: Any, vector: np.ndarray, name: str) -> float:
     """Predict for one observation and validate a single finite output."""
     if not callable(getattr(model, "predict", None)):
         raise ValueError("model must provide a callable predict method.")
-    prediction = np.asarray(model.predict(vector.reshape(1, -1)), dtype=np.float64)
+    row = vector.reshape(1, -1)
+    feature_names_in = getattr(model, "feature_names_in_", None)
+    if feature_names_in is not None and len(feature_names_in) == row.shape[1]:
+        row_input: Any = pd.DataFrame(row, columns=list(feature_names_in))
+    else:
+        row_input = row
+    prediction = np.asarray(model.predict(row_input), dtype=np.float64)
     if prediction.size != 1 or not np.isfinite(prediction).all():
         raise ValueError(f"{name} must return exactly one finite prediction.")
     return float(prediction.reshape(-1)[0])

@@ -56,14 +56,14 @@ def run_classical_experiment(
         # 2. Conformal Prediction calibration
         conformal_wrapper = ConformalRegressor(model, alpha=0.10)  # 90% target coverage
         conformal_wrapper.fit_and_calibrate(
-            X_tr_fit.values,
+            X_tr_fit,
             y_tr_fit.values,
-            X_tr_cal.values,
+            X_tr_cal,
             y_tr_cal.values,
         )
 
         # 3. Held-out test evaluation
-        intervals = conformal_wrapper.predict_interval(splits.X_test.values)
+        intervals = conformal_wrapper.predict_interval(splits.X_test)
         y_test_pred = intervals.point_prediction
 
         reg_metrics = calculate_regression_metrics(splits.y_test.values, y_test_pred)
