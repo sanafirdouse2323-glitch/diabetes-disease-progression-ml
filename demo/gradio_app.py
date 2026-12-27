@@ -10,11 +10,16 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import gradio as gr
+from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.model_selection import train_test_split
 
 from diabetes_ml.data import create_experiment_splits
 from diabetes_ml.models import get_classical_models
-from diabetes_ml.evaluation import ConformalRegressor, compute_patient_explanation
+from diabetes_ml.evaluation import (
+    ConformalRegressor,
+    ConformalizedQuantileRegressor,
+    compute_patient_explanation,
+)
 
 
 # 1. Initialize benchmark models with split-conformal calibration
@@ -30,18 +35,33 @@ X_fit, X_cal, y_fit, y_cal = train_test_split(
     shuffle=True,
 )
 
-conformal_predictors: dict[str, ConformalRegressor] = {}
+conformal_predictors: dict[str, ConformalRegressor | ConformalizedQuantileRegressor] = {}
 for name, model in models.items():
     if name == "Mean Baseline":
         continue
     cr = ConformalRegressor(model, alpha=0.10)
     cr.fit_and_calibrate(
-        X_fit.values,
+        X_fit,
         y_fit.values,
-        X_cal.values,
+        X_cal,
         y_cal.values,
     )
     conformal_predictors[name] = cr
+
+cqr_point = get_classical_models(random_state=42)["Ridge"]
+cqr = ConformalizedQuantileRegressor(
+    lower_estimator=GradientBoostingRegressor(
+        loss="quantile", alpha=0.05, n_estimators=100, max_depth=3, random_state=42
+    ),
+    upper_estimator=GradientBoostingRegressor(
+        loss="quantile", alpha=0.95, n_estimators=100, max_depth=3, random_state=42
+    ),
+    point_estimator=cqr_point,
+    alpha=0.10,
+)
+cqr.fit_and_calibrate(X_fit, y_fit.values, X_cal, y_cal.values)
+models["Adaptive CQR (Quantile GBR)"] = cqr_point
+conformal_predictors["Adaptive CQR (Quantile GBR)"] = cqr
 
 feature_names = splits.feature_names
 ref_baseline = X_fit.mean().values
@@ -54,11 +74,12 @@ def predict_progression(model_name: str, *feature_values: float):
     vector = np.asarray(feature_values, dtype=np.float64)
     cr = conformal_predictors[model_name]
 
-    interval = cr.predict_interval(vector.reshape(1, -1))
+    feature_df = pd.DataFrame([vector], columns=feature_names)
+    interval = cr.predict_interval(feature_df)
     point_pred = float(interval.point_prediction[0])
     lower = float(interval.lower_bound[0])
     upper = float(interval.upper_bound[0])
-    margin = float(interval.margin)
+    half_width = float(0.5 * (upper - lower))
 
     # Explanation relative to baseline reference
     explanation = compute_patient_explanation(
@@ -71,7 +92,7 @@ def predict_progression(model_name: str, *feature_values: float):
     summary_text = (
         f"### Model: {model_name}\n\n"
         f"**Predicted 1-Year Progression Score:** `{point_pred:.1f}`\n\n"
-        f"**90% Split-Conformal Prediction Interval:** `[{lower:.1f}, {upper:.1f}]` (Margin: ±{margin:.1f})\n\n"
+        f"**90% Split-Conformal Prediction Interval:** `[{lower:.1f}, {upper:.1f}]` (Half-width: ±{half_width:.1f})\n\n"
         f"*About the interval:* Under exchangeability between the calibration observations and future observations, "
         f"split conformal targets at least 90% marginal coverage. This is a statement about coverage across observations, "
         f"not a personal probability or a clinical risk estimate."
@@ -103,7 +124,7 @@ with gr.Blocks(title="Diabetes ML: Conformal Uncertainty Estimation") as demo:
     with gr.Row():
         with gr.Column(scale=1):
             model_selector = gr.Dropdown(
-                choices=["Lasso", "Linear Regression", "Ridge", "Random Forest"],
+                choices=["Lasso", "Linear Regression", "Ridge", "Random Forest", "Adaptive CQR (Quantile GBR)"],
                 value="Lasso",
                 label="Selected Model Family",
                 info="Select a regression estimator for this educational benchmark demonstration.",

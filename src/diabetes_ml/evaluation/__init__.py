@@ -7,6 +7,7 @@ from diabetes_ml.evaluation.metrics import (
 )
 from diabetes_ml.evaluation.uncertainty import (
     ConformalRegressor,
+    ConformalizedQuantileRegressor,
     PredictionInterval,
     evaluate_conformal_coverage,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "regression_metrics",
     "residual_summary",
     "ConformalRegressor",
+    "ConformalizedQuantileRegressor",
     "PredictionInterval",
     "evaluate_conformal_coverage",
     "evaluate_subgroup_disparity",

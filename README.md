@@ -20,7 +20,7 @@ I also implemented split-conformal prediction intervals, a small subgroup error 
 
 ## Interactive demos
 
-The repository contains four ways to explore the regression benchmark. The [GitHub Pages dashboard](https://sanafirdouse2323-glitch.github.io/diabetes-disease-progression-ml) is published from `main`; updates from this branch will appear there after the pull request is merged and the site is refreshed. The [Colab notebook](https://colab.research.google.com/github/sanafirdouse2323-glitch/diabetes-disease-progression-ml/blob/research/fold-isolated-preprocessing-20261121/notebooks/02_model_comparison.ipynb) runs the classical comparison in the cloud. The repository also includes a [Gradio interface](demo/gradio_app.py) and a [Streamlit app](demo/app.py) that you can run locally.
+The repository contains four ways to explore the regression benchmark. The [GitHub Pages dashboard](https://sanafirdouse2323-glitch.github.io/diabetes-disease-progression-ml) provides a static client-side preview of the seed-42 linear models (`Lasso` and `Ridge`) published from `main`. The [Colab notebook](https://colab.research.google.com/github/sanafirdouse2323-glitch/diabetes-disease-progression-ml/blob/main/notebooks/02_model_comparison.ipynb) runs the classical comparison in the cloud. The repository also includes a [Gradio interface](demo/gradio_app.py) and a [Streamlit app](demo/app.py) that you can run locally (including Random Forest and input-adaptive Conformalized Quantile Regression).
 
 The sliders in the demos use illustrative values in the dataset's unstandardized source feature representation. They are not real patient measurements. A displayed prediction is a benchmark model output, not a personal disease-risk estimate or a clinical result. The conformal interval is designed to provide marginal coverage across future observations under exchangeability assumptions; it is not a 90% probability statement about one individual. The subgroup view is exploratory and does not prove fairness.
 
@@ -141,9 +141,7 @@ The repository also includes a separate classification experiment using the UCI 
 
 ## Repository layout
 
-The `src/diabetes_ml/` directory contains the data loader, classical models, evaluation methods, neural trainers, repeated validation, nested cross-validation and the separate readmission experiment. The `demo/` directory contains the Streamlit and Gradio interfaces. The three notebooks cover data exploration, classical model comparison and neural-network training. Tests are in `tests/`, experiment documentation is in `docs/`, and the workflows in `.github/workflows/` run the automated checks and research experiments.
-
-The repository also includes a dated record of an earlier neural CI run in `reports/ci-run-2026-11-02/`. Those files are retained for reproducibility and should not be treated as the latest results.
+The `src/diabetes_ml/` directory contains the data loader, classical models, evaluation methods (including split-conformal and Conformalized Quantile Regression), neural trainers, repeated validation, nested cross-validation, and the separate readmission experiment. The `demo/` directory contains the Streamlit and Gradio interfaces. The three notebooks cover data exploration, classical model comparison and neural-network training. Tests are in `tests/`, experiment documentation is in `docs/`, and the workflows in `.github/workflows/` run the automated checks and research experiments.
 
 ## Limitations and next steps
 
